@@ -161,7 +161,11 @@ def test_apply_reflection_patch_dry_run_and_apply(tmp_path: Path) -> None:
     applied = apply_reflection_patch(store, packet, patch, apply=True)
 
     assert applied["mode"] == "apply"
-    assert applied["writes"] == {"candidate_facts_added": 1, "summaries_added": 1}
+    assert applied["writes"] == {
+        "candidate_facts_added": 1,
+        "summaries_added": 1,
+        "reflected_to": last_id,
+    }
     candidates = store.list_facts(peer_id="alice", observer_peer_id="bob", status="candidate")
     assert candidates[0]["content"] == candidate_content
     assert candidates[0]["source"] == "agent-reflection"
@@ -200,3 +204,116 @@ def test_reflection_maintenance_discovers_stale_sessions(tmp_path: Path) -> None
         max_messages=10,
     )
     assert after_summary["counts"] == {"sessions": 1, "packets": 0, "unreflected_messages": 0}
+
+
+def test_facts_only_patch_advances_reflection_checkpoint(tmp_path: Path) -> None:
+    store = _reflection_store(tmp_path)
+    for index in range(25):
+        store.add_message(
+            session_id="dm-alice",
+            peer_id="alice",
+            role="user",
+            content=f"note {index}",
+        )
+    packet = build_reflection_packet(
+        store,
+        session_id="dm-alice",
+        observer_peer_id="bob",
+        max_messages=100,
+    )
+    first_id = packet["message_window"][0]["id"]
+    last_id = packet["message_window"][-1]["id"]
+    patch = {
+        "schema": "hermes-local-memory.reflection-patch.v1",
+        "session_id": "dm-alice",
+        "observer_peer_id": "bob",
+        "new_candidate_facts": [
+            {
+                "subject_peer_id": "alice",
+                "kind": "note",
+                "content": "Alice keeps taking notes.",
+                "evidence_message_ids": [first_id],
+            }
+        ],
+    }
+
+    applied = apply_reflection_patch(store, packet, patch, apply=True)
+
+    assert applied["writes"]["reflected_to"] == last_id
+    assert store.session_reflected_to("dm-alice") == last_id
+
+    # The churn bug: without a session summary, the next maintenance run
+    # re-queued the entire window and re-derived the same candidate.
+    plan = build_reflection_maintenance_plan(
+        store,
+        observer_peer_id="bob",
+        min_messages=2,
+        max_messages=100,
+    )
+    assert plan["counts"]["packets"] == 0
+    assert plan["counts"]["unreflected_messages"] == 0
+
+
+def test_validate_reflection_patch_rejects_inverted_summary_coverage(tmp_path: Path) -> None:
+    store = _reflection_store(tmp_path)
+    packet = build_reflection_packet(
+        store,
+        session_id="dm-alice",
+        observer_peer_id="bob",
+        since_message_id=0,
+        max_messages=10,
+    )
+    first_id = packet["message_window"][0]["id"]
+    last_id = packet["message_window"][-1]["id"]
+    patch = {
+        "schema": "hermes-local-memory.reflection-patch.v1",
+        "session_id": "dm-alice",
+        "observer_peer_id": "bob",
+        "session_summary": {
+            "content": "Reversed coverage range.",
+            "covered_from_message_id": last_id,
+            "covered_to_message_id": first_id,
+        },
+    }
+
+    result = validate_reflection_patch(store, packet, patch)
+
+    assert result["valid"] is False
+    assert (
+        "session_summary.covered_from_message_id must be <= covered_to_message_id"
+        in result["errors"]
+    )
+
+
+def test_validate_reflection_patch_rejects_oversized_candidate_fact(tmp_path: Path) -> None:
+    from hermes_local_memory.store import MAX_FACT_CHARS
+
+    store = _reflection_store(tmp_path)
+    packet = build_reflection_packet(
+        store,
+        session_id="dm-alice",
+        observer_peer_id="bob",
+        since_message_id=0,
+        max_messages=10,
+    )
+    first_id = packet["message_window"][0]["id"]
+    patch = {
+        "schema": "hermes-local-memory.reflection-patch.v1",
+        "session_id": "dm-alice",
+        "observer_peer_id": "bob",
+        "new_candidate_facts": [
+            {
+                "subject_peer_id": "alice",
+                "content": "x" * (MAX_FACT_CHARS + 1),
+                "evidence_message_ids": [first_id],
+            }
+        ],
+    }
+
+    result = validate_reflection_patch(store, packet, patch)
+
+    assert result["valid"] is False
+    assert (
+        f"new_candidate_facts[0].content exceeds {MAX_FACT_CHARS} characters"
+        in result["errors"]
+    )

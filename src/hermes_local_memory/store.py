@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from hermes_local_memory.schema import SCHEMA_SQL, SCHEMA_VERSION
 
@@ -443,7 +444,10 @@ class LocalMemoryStore:
                 (session_id, peer_id, role, content, source_message_id, self._json(metadata or {})),
             )
             if cur.lastrowid is not None and cur.lastrowid > 0:
-                row = conn.execute("select * from messages where id = ?", (cur.lastrowid,)).fetchone()
+                row = conn.execute(
+                    "select * from messages where id = ?",
+                    (cur.lastrowid,),
+                ).fetchone()
             else:
                 # Duplicate source_message_id (e.g. a retried turn sync):
                 # return the existing row so callers can rely on idempotency.

@@ -230,7 +230,7 @@ def test_add_fact_rejects_oversized_content(tmp_path: Path) -> None:
             observer_peer_id="bob",
             content="x" * (MAX_FACT_CHARS + 1),
         )
-        assert False, "expected ValueError"
+        raise AssertionError("expected ValueError")
     except ValueError as exc:
         assert str(exc) == (
             f"fact content exceeds {MAX_FACT_CHARS} characters ({MAX_FACT_CHARS + 1}); "

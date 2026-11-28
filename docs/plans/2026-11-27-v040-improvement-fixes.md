@@ -175,23 +175,22 @@ Imports: add `from hermes_local_memory.store import MAX_FACT_CHARS` (alongside
   - In the `session_summary` block, after the int checks:
     `if isinstance(summary.get("covered_from_message_id"), int) and isinstance(summary.get("covered_to_message_id"), int) and summary["covered_from_message_id"] > summary["covered_to_message_id"]: errors.append("session_summary.covered_from_message_id must be <= covered_to_message_id")`.
 - `apply_reflection_patch(store, packet, patch, *, apply=False) -> dict[str, Any]`
-  — when `apply and validation["valid"]`, after writing facts and summary:
+  — checkpoint semantics (corrected while implementing): when the patch is
+  applied and valid, advance the session checkpoint to the end of the packet's
+  reviewed window (`packet["message_window"][-1]["id"]`), not to the furthest
+  cited evidence. The agent considered the whole window; advancing only as far
+  as the cited evidence re-queues the rest of the window on the next run —
+  which is exactly the churn bug (verified: a facts-only patch citing one
+  early message still leaves the tail re-queued).
   ```
-  covered_ids: list[int] = []
-  for fact in patch.get("new_candidate_facts", []):
-      covered_ids.extend(fact["evidence_message_ids"])
-  summary = patch.get("session_summary")
-  if summary:
-      covered_ids.append(summary["covered_from_message_id"])
-      covered_ids.append(summary["covered_to_message_id"])
-  reflected_to: int | None = max(covered_ids) if covered_ids else None
+  window = packet.get("message_window") or []
+  reflected_to: int | None = window[-1]["id"] if window else None
   if reflected_to is not None:
       store.set_session_reflected_to(patch["session_id"], reflected_to)
   ```
-  `covered_ids` is a local `list[int]`; `reflected_to` is local
-  `int | None`. `writes` dict gains `"reflected_to": reflected_to` (existing
-  keys unchanged; existing tests asserting exact `writes` equality are updated
-  in this commit).
+  `window`, `reflected_to` are local vars; `writes` dict gains
+  `"reflected_to": reflected_to` (existing keys unchanged; existing tests
+  asserting exact `writes` equality are updated in this commit).
 
 ## 5. Honcho path: `honcho_api.py`, `honcho_import.py`, `hermes_markdown_import.py`
 
