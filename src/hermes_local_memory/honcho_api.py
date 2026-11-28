@@ -19,6 +19,14 @@ class HonchoTransport(Protocol):
     ) -> dict[str, object]: ...
 
 
+class HonchoApiError(RuntimeError):
+    """Honcho API request failure, with the HTTP status when one was returned."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class UrllibHonchoTransport:
     def request(
         self,
@@ -39,7 +47,10 @@ class UrllibHonchoTransport:
                 payload = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Honcho API request failed: {exc.code} {detail}") from exc
+            raise HonchoApiError(
+                f"Honcho API request failed: {exc.code} {detail}",
+                status_code=exc.code,
+            ) from exc
         return json.loads(payload) if payload else {}
 
 
@@ -107,7 +118,14 @@ class HonchoApiClient:
         params = {}
         if target_peer_id is not None:
             params["target"] = target_peer_id
-        response = self._request("GET", path, params=params)
+        try:
+            response = self._request("GET", path, params=params)
+        except HonchoApiError as exc:
+            # A missing (or unreadable) card must not abort a whole migration:
+            # some peers simply have no card in Honcho.
+            if exc.status_code in (400, 403, 404):
+                return None
+            raise
         peer_card = response.get("peer_card")
         if isinstance(peer_card, list) and all(isinstance(item, str) for item in peer_card):
             return peer_card
@@ -133,8 +151,14 @@ class HonchoApiClient:
             if not isinstance(page_items, list):
                 raise RuntimeError(f"Unexpected Honcho page response for {path}: missing items")
             items.extend([dict(item) for item in page_items if isinstance(item, dict)])
+            if not page_items:
+                return items
+            # A short page means the last page, even when the API omits the
+            # "pages" field (which previously truncated the export to page 1).
+            if len(page_items) < page_size:
+                return items
             pages = int(response.get("pages") or 0)
-            if page >= pages or not page_items:
+            if pages and page >= pages:
                 return items
             page += 1
 

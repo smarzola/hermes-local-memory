@@ -107,6 +107,7 @@ def test_apply_hermes_markdown_import_plan_is_idempotent_and_active(tmp_path: Pa
         "cards_upserted": 2,
         "facts_inserted": 4,
         "facts_skipped_existing": 0,
+        "facts_truncated": 0,
     }
     assert second["writes"]["facts_inserted"] == 0
     assert second["writes"]["facts_skipped_existing"] == 4
@@ -171,3 +172,38 @@ def test_hermes_markdown_import_cli_dry_run_and_apply(tmp_path: Path, capsys) ->
     assert applied["mode"] == "apply"
     assert applied["writes"]["facts_inserted"] == 4
     assert target_db.exists()
+
+
+def test_markdown_import_truncates_oversized_entry(tmp_path: Path) -> None:
+    memories = tmp_path / "memories"
+    memories.mkdir()
+    (memories / "USER.md").write_text("B" * 2100, encoding="utf-8")
+    target_db = tmp_path / "local.sqlite"
+
+    plan = plan_hermes_markdown_import(
+        memories,
+        target_db=target_db,
+        user_peer_id="alice",
+        assistant_peer_id="bob",
+    )
+
+    assert len(plan["facts"]) == 1
+    fact = plan["facts"][0]
+    assert fact["truncated"] is True
+    assert fact["content"].endswith(" [truncated]")
+    assert len(fact["content"]) <= 2000
+
+    first = apply_hermes_markdown_import_plan(plan, backup=False)
+    assert first["writes"]["facts_truncated"] == 1
+
+    # Re-apply stays idempotent: the fact id is derived from the truncated
+    # content, so the same entry maps to the same id on the second pass.
+    second = apply_hermes_markdown_import_plan(plan, backup=False)
+    assert second["writes"]["facts_inserted"] == 0
+    assert second["writes"]["facts_skipped_existing"] == 1
+    assert second["writes"]["facts_truncated"] == 0
+
+    store = LocalMemoryStore(target_db)
+    facts = store.list_facts(peer_id="alice", status="active")
+    assert len(facts) == 1
+    assert facts[0]["content"].endswith(" [truncated]")

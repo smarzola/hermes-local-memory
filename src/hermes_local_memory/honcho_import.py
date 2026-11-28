@@ -4,11 +4,24 @@ import json
 import re
 import shutil
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hermes_local_memory.store import LocalMemoryStore
+from hermes_local_memory.store import MAX_FACT_CHARS, LocalMemoryStore
+
+
+def _truncate_fact_content(content: str) -> tuple[str, bool]:
+    """Truncate oversized fact content with a visible marker (import-time only).
+
+    Agent-facing writes are rejected by the store; imported Honcho data is
+    pre-truncated so a single oversized conclusion cannot abort the migration.
+    The marker is counted against MAX_FACT_CHARS so the result stays legal.
+    """
+    if len(content) > MAX_FACT_CHARS:
+        marker = " [truncated]"
+        return content[: MAX_FACT_CHARS - len(marker)].rstrip() + marker, True
+    return content, False
 
 
 def plan_honcho_import(
@@ -177,6 +190,7 @@ def apply_honcho_import_plan(plan: dict[str, Any], *, backup: bool = True) -> di
         "cards_upserted": 0,
         "facts_inserted": 0,
         "facts_skipped_existing": 0,
+        "facts_truncated": 0,
     }
 
     for peer in plan.get("peers", []):
@@ -255,6 +269,8 @@ def apply_honcho_import_plan(plan: dict[str, Any], *, backup: bool = True) -> di
             evidence_message_ids=fact.get("evidence_message_ids") or [],
         )
         writes["facts_inserted"] += 1
+        if fact.get("truncated"):
+            writes["facts_truncated"] += 1
 
     return {
         "mode": "apply",
@@ -267,7 +283,7 @@ def apply_honcho_import_plan(plan: dict[str, Any], *, backup: bool = True) -> di
 
 
 def _backup_db(target_db: Path) -> Path:
-    timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    timestamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     backup_path = target_db.with_name(f"{target_db.name}.{timestamp}.bak")
     shutil.copy2(target_db, backup_path)
     return backup_path
@@ -467,12 +483,14 @@ def _conclusion_from_export(
     conclusion_id = _source_id(row)
     observed = str(row.get("observed_id") or row.get("observed") or "unknown")
     observer = str(row.get("observer_id") or row.get("observer") or "unknown")
+    content, truncated = _truncate_fact_content(str(row.get("content") or ""))
     return {
         "id": f"honcho-api-conclusion-{conclusion_id}",
         "subject_peer_id": _map_peer_id(observed, identity_map),
         "observer_peer_id": _map_peer_id(observer, identity_map),
         "kind": "conclusion",
-        "content": str(row.get("content") or ""),
+        "content": content,
+        "truncated": truncated,
         "confidence": 0.7,
         "status": "candidate",
         "source": "honcho-api-conclusion",
@@ -680,13 +698,15 @@ def _read_documents_as_candidate_facts(
         observed = metadata.get("observed") if isinstance(metadata, dict) else None
         observer = metadata.get("observer") if isinstance(metadata, dict) else None
         kind = metadata.get("type", "observation") if isinstance(metadata, dict) else "observation"
+        content, truncated = _truncate_fact_content(str(row["content"]))
         result.append(
             {
                 "id": f"honcho-doc-{row['id']}",
                 "subject_peer_id": _local_peer_id(observed or "unknown"),
                 "observer_peer_id": _local_peer_id(observer or "unknown"),
                 "kind": kind,
-                "content": row["content"],
+                "content": content,
+                "truncated": truncated,
                 "confidence": 0.7,
                 "status": "candidate",
                 "source": "honcho-document",
