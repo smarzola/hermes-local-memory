@@ -70,6 +70,11 @@ SEARCH_SCHEMA = {
                 "description": "Peer alias or id. Defaults to current user.",
             },
             "limit": {"type": "integer", "description": "Maximum results, default 10."},
+            "include_related": {
+                "type": "boolean",
+                "description": "Also match observer self-facts and facts where the peer "
+                "is the observer. Defaults to false.",
+            },
         },
         "required": ["query"],
     },
@@ -393,8 +398,18 @@ class LocalMemoryProvider:
                 source=self.platform,
                 verified=True,
             )
-        self.store.set_alias("user", peer_id=self.user_peer_id, source="builtin", verified=True)
-        self.store.set_alias("ai", peer_id=self.assistant_peer_id, source="builtin", verified=True)
+        # Built-in aliases are first-write-wins: with multiple sessions/users
+        # sharing one DB, re-setting them on every initialize() made the
+        # global 'user' alias churn between sessions.
+        if self.store.get_alias("user") is None:
+            self.store.set_alias("user", peer_id=self.user_peer_id, source="builtin", verified=True)
+        if self.store.get_alias("ai") is None:
+            self.store.set_alias(
+                "ai",
+                peer_id=self.assistant_peer_id,
+                source="builtin",
+                verified=True,
+            )
         self.store.upsert_session(
             session_id,
             profile_id="default",
@@ -543,7 +558,17 @@ class LocalMemoryProvider:
             return self._error("query is required")
         peer_id = self._resolve_peer_id(args.get("peer"))
         limit = int(args.get("limit") or 10)
-        return self._ok(results=store.search(query, peer_id=peer_id, limit=limit))
+        include_related = bool(args.get("include_related", False))
+        if include_related:
+            results = store.search(
+                query,
+                peer_id=peer_id,
+                observer_peer_id=self.assistant_peer_id,
+                limit=limit,
+            )
+        else:
+            results = store.search(query, peer_id=peer_id, limit=limit)
+        return self._ok(results=results)
 
     def _handle_context(self, args: dict[str, Any]) -> str:
         query = str(args.get("query") or "").strip() or None
@@ -713,20 +738,34 @@ class LocalMemoryProvider:
         )
         return self._ok(result=result)
 
-    def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
+    def sync_turn(
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        turn_id: str | None = None,
+    ) -> None:
         store = self._require_store()
         sid = session_id or self.session_id
+        # With a turn_id, re-syncing the same turn (retry after a crash) is a
+        # no-op via the source_message_id unique index, so raw history can no
+        # longer be duplicated by Hermes retries.
+        user_source = f"turn:{sid}:{turn_id}:user" if turn_id is not None else None
+        assistant_source = f"turn:{sid}:{turn_id}:assistant" if turn_id is not None else None
         user_msg = store.add_message(
             session_id=sid,
             peer_id=self.user_peer_id,
             role="user",
             content=user_content,
+            source_message_id=user_source,
         )
         store.add_message(
             session_id=sid,
             peer_id=self.assistant_peer_id,
             role="assistant",
             content=assistant_content,
+            source_message_id=assistant_source,
         )
         self._last_user_message_ids = [int(user_msg["id"])]
 

@@ -620,4 +620,8 @@ def test_cli_reflection_maintenance_and_apply_reflection_patch(tmp_path: Path, c
         capsys,
     )
     applied = json.loads(apply_output)
-    assert applied["writes"] == {"candidate_facts_added": 1, "summaries_added": 1}
+    assert applied["writes"] == {
+        "candidate_facts_added": 1,
+        "summaries_added": 1,
+        "reflected_to": message_id,
+    }

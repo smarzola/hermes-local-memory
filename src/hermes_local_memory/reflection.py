@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hermes_local_memory.store import LocalMemoryStore
+from hermes_local_memory.store import MAX_FACT_CHARS, LocalMemoryStore
 
 REFLECTION_PACKET_SCHEMA = "hermes-local-memory.reflection-packet.v1"
 REFLECTION_PATCH_SCHEMA = "hermes-local-memory.reflection-patch.v1"
@@ -29,8 +29,12 @@ def build_reflection_packet(
         raise KeyError(f"session not found: {session_id}")
 
     if since_message_id is None:
-        since_message_id = (
-            store.last_summary_to_message_id(scope="session", scope_id=session_id) or 0
+        # The checkpoint is the further of the summary and reflection
+        # checkpoints: applying a patch advances the reflection checkpoint
+        # even when the agent did not write a summary.
+        since_message_id = max(
+            store.last_summary_to_message_id(scope="session", scope_id=session_id) or 0,
+            store.session_reflected_to(session_id),
         )
 
     messages = store.list_messages_after(
@@ -92,10 +96,10 @@ def build_reflection_maintenance_plan(
     packets = []
     unreflected_total = 0
     for session in sessions:
-        last_reflected = store.last_summary_to_message_id(
-            scope="session",
-            scope_id=session["id"],
-        ) or 0
+        last_reflected = max(
+            store.last_summary_to_message_id(scope="session", scope_id=session["id"]) or 0,
+            store.session_reflected_to(session["id"]),
+        )
         unreflected = store.count_messages_after(
             session_id=session["id"],
             after_message_id=last_reflected,
@@ -170,6 +174,10 @@ def validate_reflection_patch(
                 errors.append(f"new_candidate_facts[{index}].subject_peer_id is unknown: {subject}")
             if not str(fact.get("content") or "").strip():
                 errors.append(f"new_candidate_facts[{index}].content is required")
+            elif len(str(fact.get("content") or "")) > MAX_FACT_CHARS:
+                errors.append(
+                    f"new_candidate_facts[{index}].content exceeds {MAX_FACT_CHARS} characters"
+                )
             evidence = fact.get("evidence_message_ids")
             if not isinstance(evidence, list) or not evidence or not all(
                 isinstance(item, int) for item in evidence
@@ -202,6 +210,14 @@ def validate_reflection_patch(
                     errors.append(f"session_summary.{key} must be an integer")
                 elif value not in packet_message_ids:
                     errors.append(f"session_summary.{key} must be inside packet window")
+            if (
+                isinstance(summary.get("covered_from_message_id"), int)
+                and isinstance(summary.get("covered_to_message_id"), int)
+                and summary["covered_from_message_id"] > summary["covered_to_message_id"]
+            ):
+                errors.append(
+                    "session_summary.covered_from_message_id must be <= covered_to_message_id"
+                )
 
     return {"valid": not errors, "errors": errors}
 
@@ -214,7 +230,13 @@ def apply_reflection_patch(
     apply: bool = False,
 ) -> dict[str, Any]:
     validation = validate_reflection_patch(store, packet, patch)
-    writes = {"candidate_facts_added": 0, "summaries_added": 0}
+    # The checkpoint advances to the end of the window the agent was asked to
+    # review, not to the furthest cited evidence: the agent considered the
+    # whole window, and advancing only as far as the cited evidence would
+    # re-queue the rest of the window on the next maintenance run (churn).
+    window = packet.get("message_window") or []
+    reflected_to: int | None = window[-1]["id"] if window else None
+    writes = {"candidate_facts_added": 0, "summaries_added": 0, "reflected_to": reflected_to}
     if apply and validation["valid"]:
         observer = patch["observer_peer_id"]
         for fact in patch.get("new_candidate_facts", []):
@@ -240,6 +262,11 @@ def apply_reflection_patch(
                 model=summary.get("model"),
             )
             writes["summaries_added"] += 1
+        if reflected_to is not None:
+            # Advance the reflection checkpoint monotonically. This is what
+            # stops already-processed messages from being re-queued and
+            # re-derived on the next maintenance run.
+            store.set_session_reflected_to(patch["session_id"], reflected_to)
 
     return {
         "mode": "apply" if apply else "dry-run",

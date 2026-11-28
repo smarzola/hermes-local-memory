@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 pragma foreign_keys = on;
@@ -41,6 +41,7 @@ create table if not exists sessions (
   external_id text,
   title text,
   scope text not null default 'private',
+  reflected_to_message_id integer,
   created_at text not null default (datetime('now')),
   updated_at text not null default (datetime('now')),
   metadata_json text not null default '{}'
@@ -148,6 +149,15 @@ create table if not exists summaries (
   updated_at text not null default (datetime('now'))
 );
 
-insert or ignore into meta(key, value) values ('schema_version', '1');
+insert or ignore into meta(key, value) values ('schema_version', '2');
 insert or ignore into profiles(id, display_name) values ('default', 'Default');
+
+create index if not exists facts_subject_observer_status_idx
+on facts(subject_peer_id, observer_peer_id, status);
+create index if not exists messages_session_id_idx
+on messages(session_id, id);
+create index if not exists peer_aliases_peer_id_idx
+on peer_aliases(peer_id);
+create index if not exists summaries_scope_idx
+on summaries(scope, scope_id);
 """

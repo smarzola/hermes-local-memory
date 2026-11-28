@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from hermes_local_memory.peer_review import (
@@ -122,3 +123,64 @@ def test_peer_review_patch_accepts_human_prompt_for_ambiguous_peer(tmp_path: Pat
         }
     ]
     assert store.resolve_peer("telegram:1001")["id"] == "telegram-1001"
+
+
+def test_mark_canonical_peer_stops_recurring_review(tmp_path: Path) -> None:
+    store = _peer_store(tmp_path)
+
+    # Before the canonical decision, the platform peer re-appears every packet.
+    before = build_peer_review_packet(store, limit=20)
+    assert [peer["id"] for peer in before["unverified_peers"]] == ["telegram-1001"]
+
+    packet = build_peer_review_packet(store, limit=20)
+    patch = {
+        "schema": "hermes-local-memory.peer-review-patch.v1",
+        "mark_canonical_peer_ids": ["telegram-1001"],
+    }
+    applied = apply_peer_review_patch(store, packet, patch, apply=True)
+
+    assert applied["validation"]["valid"] is True
+    assert applied["writes"]["peers_marked_canonical"] == 1
+    peer = store.resolve_peer("telegram-1001")
+    assert peer is not None
+    assert json.loads(peer["metadata_json"])["canonical"] is True
+
+    after = build_peer_review_packet(store, limit=20)
+    assert [peer["id"] for peer in after["unverified_peers"]] == []
+    assert [peer["id"] for peer in after["candidate_canonical_peers"]] == [
+        "alice",
+        "bob",
+        "telegram-1001",
+    ]
+
+
+def test_mark_canonical_validation_rejects_unknown_peer_and_merge_conflict(
+    tmp_path: Path,
+) -> None:
+    store = _peer_store(tmp_path)
+    packet = build_peer_review_packet(store, limit=20)
+
+    unknown = validate_peer_review_patch(
+        store,
+        packet,
+        {
+            "schema": "hermes-local-memory.peer-review-patch.v1",
+            "mark_canonical_peer_ids": ["does-not-exist"],
+        },
+    )
+    assert unknown["valid"] is False
+    assert "canonical peer not present in peer review packet: does-not-exist" in unknown["errors"]
+
+    conflict = validate_peer_review_patch(
+        store,
+        packet,
+        {
+            "schema": "hermes-local-memory.peer-review-patch.v1",
+            "peer_merges": [
+                {"from_peer_id": "telegram-1001", "to_peer_id": "alice"},
+            ],
+            "mark_canonical_peer_ids": ["telegram-1001"],
+        },
+    )
+    assert conflict["valid"] is False
+    assert "peer cannot be both merged and marked canonical: telegram-1001" in conflict["errors"]

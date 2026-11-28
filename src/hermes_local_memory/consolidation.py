@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from hermes_local_memory.store import LocalMemoryStore
+from hermes_local_memory.textnorm import normalize_line as _normalize_line
 
 PATCH_SCHEMA = "hermes-local-memory.consolidation-patch.v1"
 
@@ -42,6 +42,16 @@ def build_consolidation_plan(
         observer_peer_id=observer_peer_id,
         status="candidate",
         limit=limit,
+    )
+    active_total = store.count_facts(
+        peer_id=subject_peer_id,
+        observer_peer_id=observer_peer_id,
+        status="active",
+    )
+    candidate_total = store.count_facts(
+        peer_id=subject_peer_id,
+        observer_peer_id=observer_peer_id,
+        status="candidate",
     )
 
     card_norms = {_normalize_line(item) for item in current_card}
@@ -106,6 +116,11 @@ def build_consolidation_plan(
             "current_card_items": len(current_card),
             "active_facts": len(active_facts),
             "candidate_facts": len(candidate_facts),
+            "active_facts_total": active_total,
+            "candidate_facts_total": candidate_total,
+            "truncated": bool(
+                active_total > len(active_facts) or candidate_total > len(candidate_facts)
+            ),
             "candidate_promotions": len(candidate_promotions),
             "candidate_supersedes": len(candidate_supersedes),
             "card_additions": len(card_additions),
@@ -412,11 +427,3 @@ def _is_safe_auto_promotion_candidate(fact: dict[str, Any]) -> bool:
     except (TypeError, ValueError):
         confidence = 0.0
     return confidence >= 0.9
-
-
-def _normalize_line(value: str) -> str:
-    value = value.casefold().strip()
-    value = re.sub(r"^preference:\s*", "", value)
-    value = re.sub(r"[^\w\s]+", " ", value)
-    value = re.sub(r"\s+", " ", value)
-    return value.strip()

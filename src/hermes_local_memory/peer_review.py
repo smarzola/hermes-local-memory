@@ -105,6 +105,18 @@ def validate_peer_review_patch(
         if not isinstance(item.get("verified", True), bool):
             errors.append(f"verified must be boolean for peer: {from_peer_id}")
 
+    marked = patch.get("mark_canonical_peer_ids", [])
+    if not isinstance(marked, list) or not all(isinstance(item, str) for item in marked):
+        errors.append("mark_canonical_peer_ids must be a list of peer id strings")
+    else:
+        if len(set(marked)) != len(marked):
+            errors.append("a peer id can only appear once in mark_canonical_peer_ids")
+        for peer_id in marked:
+            if peer_id not in packet_peer_ids:
+                errors.append(f"canonical peer not present in peer review packet: {peer_id}")
+            if peer_id in seen_peer_merges:
+                errors.append(f"peer cannot be both merged and marked canonical: {peer_id}")
+
     for item in patch.get("human_prompts", []):
         if not isinstance(item, dict):
             errors.append("human_prompts items must be objects")
@@ -135,10 +147,17 @@ def apply_peer_review_patch(
     validation = validate_peer_review_patch(store, packet, patch)
     prompts = _normalized_human_prompts(patch.get("human_prompts", []))
     peer_merges = patch.get("peer_merges", [])
+    marked = [
+        item
+        for item in patch.get("mark_canonical_peer_ids", [])
+        if isinstance(item, str)
+    ]
     writes = {"aliases_moved": 0, "human_prompts_recorded": len(prompts)}
     if peer_merges:
         writes["peers_merged"] = 0
         writes["peer_merge_results"] = []
+    if marked:
+        writes["peers_marked_canonical"] = 0
     if apply and validation["valid"]:
         for item in patch.get("alias_moves", []):
             store.set_alias(
@@ -158,6 +177,9 @@ def apply_peer_review_patch(
             )
             writes["peers_merged"] += 1 if result.get("deleted") else 0
             writes["peer_merge_results"].append(result)
+        for peer_id in marked:
+            store.update_peer_metadata(peer_id, {"canonical": True})
+            writes["peers_marked_canonical"] += 1
 
     return {
         "mode": "apply" if apply else "dry-run",
@@ -187,12 +209,23 @@ def _peer_with_aliases(peer: dict[str, Any], aliases: list[dict[str, Any]]) -> d
 
 
 def _needs_peer_review(peer: dict[str, Any], aliases: list[dict[str, Any]]) -> bool:
+    metadata = _decode_metadata(peer.get("metadata_json"))
+    # A canonical peer is fully reviewed: the agent (or a human) has decided
+    # it is permanent, so platform peers and their unverified aliases stop
+    # re-appearing in daily review packets.
+    if bool(metadata.get("canonical")):
+        return False
     return _looks_ephemeral_peer(peer) or any(not alias.get("verified") for alias in aliases)
 
 
 def _looks_ephemeral_peer(peer: dict[str, Any]) -> bool:
-    peer_id = str(peer.get("id") or "")
     metadata = _decode_metadata(peer.get("metadata_json"))
+    # An explicit canonical flag ends the review churn for platform peers:
+    # the agent has decided this peer is permanent, so it is treated as
+    # canonical (and therefore not ephemeral) from then on.
+    if bool(metadata.get("canonical")):
+        return False
+    peer_id = str(peer.get("id") or "")
     return (
         peer_id.startswith("telegram-")
         or peer_id.startswith("honcho-")

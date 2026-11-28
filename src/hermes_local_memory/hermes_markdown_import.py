@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hermes_local_memory.honcho_import import _truncate_fact_content
 from hermes_local_memory.store import LocalMemoryStore
 
 ENTRY_DELIMITER = "\n§\n"
@@ -176,6 +177,7 @@ def apply_hermes_markdown_import_plan(
         "cards_upserted": 0,
         "facts_inserted": 0,
         "facts_skipped_existing": 0,
+        "facts_truncated": 0,
     }
     for peer in plan.get("peers", []):
         store.upsert_peer(
@@ -233,6 +235,8 @@ def apply_hermes_markdown_import_plan(
             evidence_message_ids=fact.get("evidence_message_ids") or [],
         )
         writes["facts_inserted"] += 1
+        if fact.get("truncated"):
+            writes["facts_truncated"] += 1
     return {
         "mode": "apply",
         "source": plan.get("source", {}),
@@ -266,13 +270,15 @@ def _facts_from_entries(
 ) -> list[dict[str, Any]]:
     facts = []
     for index, entry in enumerate(entries, start=1):
+        content, truncated = _truncate_fact_content(entry)
         facts.append(
             {
-                "id": _fact_id(target, subject_peer_id, observer_peer_id, entry),
+                "id": _fact_id(target, subject_peer_id, observer_peer_id, content),
                 "subject_peer_id": subject_peer_id,
                 "observer_peer_id": observer_peer_id,
                 "kind": kind,
-                "content": entry,
+                "content": content,
+                "truncated": truncated,
                 "confidence": 1.0,
                 "status": "active",
                 "source": "hermes-markdown",
@@ -310,14 +316,14 @@ def _warnings(source: Path, user_entries: list[str], memory_entries: list[str]) 
 
 
 def _backup_db(target_db: Path) -> Path:
-    timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    timestamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     backup_path = target_db.with_name(f"{target_db.name}-backup-{timestamp}.sqlite")
     shutil.copy2(target_db, backup_path)
     return backup_path
 
 
 def _upsert_session_peer(store: LocalMemoryStore, item: dict[str, Any]) -> None:
-    with store.connect() as conn:
+    with store.transaction() as conn:
         conn.execute(
             """
             insert into session_peers(session_id, peer_id, role)

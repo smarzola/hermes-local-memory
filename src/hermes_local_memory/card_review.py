@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from hermes_local_memory.store import LocalMemoryStore
+from hermes_local_memory.textnorm import normalize_line as _normalize_line
 
 CARD_REVIEW_PACKET_SCHEMA = "hermes-local-memory.card-review-packet.v1"
 CARD_REVIEW_PATCH_SCHEMA = "hermes-local-memory.card-review-patch.v1"
@@ -109,7 +110,3 @@ def apply_card_review_patch(
         "validation": validation,
         "writes": writes if apply and validation["valid"] else [],
     }
-
-
-def _normalize_line(value: str) -> str:
-    return " ".join(value.casefold().split())

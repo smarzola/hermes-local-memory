@@ -144,7 +144,11 @@ def test_provider_can_apply_reflection_patch_from_agent_tools(tmp_path: Path) ->
             {"packet": packet, "patch": patch, "apply": True},
         )
     )
-    assert applied["result"]["writes"] == {"candidate_facts_added": 1, "summaries_added": 1}
+    assert applied["result"]["writes"] == {
+        "candidate_facts_added": 1,
+        "summaries_added": 1,
+        "reflected_to": 2,
+    }
     candidates = provider.store.list_facts(
         peer_id=provider.user_peer_id,
         observer_peer_id=provider.assistant_peer_id,
