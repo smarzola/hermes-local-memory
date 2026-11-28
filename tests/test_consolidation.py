@@ -223,6 +223,9 @@ def test_consolidation_plan_is_preview_only_by_default(tmp_path: Path) -> None:
         "current_card_items": 2,
         "active_facts": 1,
         "candidate_facts": 3,
+        "active_facts_total": 1,
+        "candidate_facts_total": 3,
+        "truncated": False,
         "candidate_promotions": 1,
         "candidate_supersedes": 2,
         "card_additions": 1,
@@ -293,3 +296,30 @@ def test_consolidation_without_candidate_promotion_leaves_card_unchanged(
         "Name: Alice",
         "Alice lives in Example District.",
     ]
+
+
+def test_consolidation_reports_truncation_when_limit_exceeded(tmp_path: Path) -> None:
+    store = LocalMemoryStore(tmp_path / "memory.sqlite")
+    store.initialize()
+    store.upsert_peer("alice", display_name="Alice", kind="human")
+    store.upsert_peer("bob", display_name="Bob", kind="ai")
+    for index in range(3):
+        store.add_fact(
+            subject_peer_id="alice",
+            observer_peer_id="bob",
+            content=f"Candidate note {index} for alice.",
+            kind="note",
+            status="candidate",
+        )
+
+    plan = build_consolidation_plan(
+        store,
+        subject_peer_id="alice",
+        observer_peer_id="bob",
+        limit=2,
+    )
+
+    assert plan["counts"]["truncated"] is True
+    assert plan["counts"]["candidate_facts"] == 2
+    assert plan["counts"]["candidate_facts_total"] == 3
+    assert plan["counts"]["active_facts_total"] == 0

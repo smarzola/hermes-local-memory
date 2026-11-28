@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from hermes_local_memory.store import LocalMemoryStore
+from hermes_local_memory.textnorm import normalize_line as _normalize_line
 
 CANDIDATE_REVIEW_PACKET_SCHEMA = "hermes-local-memory.candidate-review-packet.v1"
 CANDIDATE_REVIEW_PATCH_SCHEMA = "hermes-local-memory.candidate-review-patch.v1"
@@ -170,7 +171,7 @@ def _candidate_facts(
         clauses.append("source = ?")
         params.append(source)
     params.append(limit)
-    with store.connect() as conn:
+    with store.transaction() as conn:
         rows = conn.execute(
             f"""
             select * from facts
@@ -198,7 +199,3 @@ def _validate_candidate_id(
     fact = store.get_fact(fact_id)
     if fact and fact.get("status") != "candidate":
         errors.append(f"fact id is not candidate status: {fact_id}")
-
-
-def _normalize_line(value: str) -> str:
-    return " ".join(value.casefold().split())
